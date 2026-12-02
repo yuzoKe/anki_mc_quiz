@@ -11,7 +11,7 @@ import re
 import unicodedata
 
 from .i18n import (
-    _t, ALL_ANSWER_MARKERS, ALL_EXPLANATION_MARKERS,
+    _t, get_lang, ALL_ANSWER_MARKERS, ALL_EXPLANATION_MARKERS,
 )
 
 
@@ -36,6 +36,111 @@ from .i18n import (
 
 _MAX_CHOICES = 10
 _CHOICE_LETTERS = "ABCDEFGHIJ"
+
+MIN_NOTE_CHOICES = 2
+MAX_NOTE_CHOICES = 5
+DEFAULT_NUM_CHOICES = 5
+
+_INVISIBLE_CHARS_RE = re.compile(r"[\s\u00A0\u200B-\u200D\uFEFF]+")
+_BLANK_HTML_RE = re.compile(
+    r"(?:&nbsp;|&#160;|&#x0*a0;|<\s*br\s*/?\s*>|<\s*/?\s*(?:div|p|span)\b[^>]*>)",
+    re.IGNORECASE,
+)
+_MEDIA_HTML_RE = re.compile(
+    r"<\s*(?:img|svg|audio|video|canvas|iframe|object|math|mjx-container)\b",
+    re.IGNORECASE,
+)
+
+
+def _has_visible_plain_text(text: str) -> bool:
+    """True se o texto puro da alternativa tem conteúdo visível."""
+    if not text:
+        return False
+    return bool(_INVISIBLE_CHARS_RE.sub("", text))
+
+
+def _has_visible_html_choice(html: str) -> bool:
+    """True se um campo HTML do Anki tem texto visível ou mídia embutida.
+
+    Ignora campos que só contêm espaços, &nbsp;, caracteres invisíveis ou tags
+    vazias (<br>, <div><br></div>), mas preserva imagens/SVG/MathJax e entidades
+    escapadas (ex.: &lt;br&gt; em questões sobre HTML).
+    """
+    if not html:
+        return False
+    if _MEDIA_HTML_RE.search(html):
+        return True
+    cleaned = _BLANK_HTML_RE.sub("", html)
+    cleaned = _INVISIBLE_CHARS_RE.sub("", cleaned)
+    return bool(cleaned)
+
+
+def _clamp_num_choices(num_choices: int) -> int:
+    try:
+        n = int(num_choices)
+    except (TypeError, ValueError):
+        return DEFAULT_NUM_CHOICES
+    return max(MIN_NOTE_CHOICES, min(MAX_NOTE_CHOICES, n))
+
+
+def build_mc_prompt(num_choices: int = DEFAULT_NUM_CHOICES,
+                    lang: str | None = None) -> str:
+    """Gera o prompt de múltipla escolha com exatamente `num_choices` alternativas (2–5)."""
+    n = _clamp_num_choices(num_choices)
+    active_lang = lang or get_lang()
+    letters = _CHOICE_LETTERS[:n]
+    last_letter = letters[-1]
+
+    if active_lang == "en":
+        choice_lines = "\n".join(
+            f"{letter}) [Choice {letter}]" for letter in letters
+        )
+        return (
+            "Create a Custom Report transforming all the assessment activities from the sources "
+            f"into multiple choice questions with exactly {n} choices each (A to {last_letter}). "
+            "Follow exactly this format for each question:\n"
+            "1. [Question text]\n"
+            f"{choice_lines}\n"
+            "Answer: A\n"
+            "Explanation: [One sentence]\n"
+            f"Rules: exactly {n} choices per question (A to {last_letter}, no blank choices), "
+            "sequential numbering, uppercase letters, one blank line between questions, "
+            "no separate titles or answer key.\n\n"
+            "CODE (REQUIRED): whenever the question, a choice, or the explanation contains code, "
+            "wrap it in a fenced block delimited by three backticks (```), with the language "
+            "name right after the opening backticks — ```python, ```java, ```cpp, etc. Never "
+            "write code loose, outside the block. Preserve the original indentation and line "
+            "breaks. Example:\n"
+            "```python\n"
+            "for i in range(3):\n"
+            "    print(i)\n"
+            "```"
+        )
+
+    choice_lines = "\n".join(
+        f"{letter}) [Alternativa {letter}]" for letter in letters
+    )
+    return (
+        "Crie um Relatório Personalizado transformando todas as atividades avaliativas "
+        f"das fontes em questões de múltipla escolha com exatamente {n} alternativas cada "
+        f"(A a {last_letter}). Siga exatamente este formato para cada questão:\n"
+        "1. [Enunciado]\n"
+        f"{choice_lines}\n"
+        "Resposta: A\n"
+        "Explicação: [Uma frase]\n"
+        f"Regras: exatamente {n} alternativas por questão (A a {last_letter}, sem alternativas vazias), "
+        "numeração sequencial, letras maiúsculas, uma linha em branco entre questões, "
+        "sem títulos ou gabarito separado.\n\n"
+        "CÓDIGO (OBRIGATÓRIO): sempre que o enunciado, uma alternativa ou a explicação "
+        "contiver código, envolva-o num bloco delimitado por três crases (```), com o nome "
+        "da linguagem logo após as crases de abertura — ```python, ```java, ```cpp, etc. "
+        "Nunca escreva código solto, fora do bloco. Preserve a indentação e as quebras de "
+        "linha originais. Exemplo:\n"
+        "```python\n"
+        "for i in range(3):\n"
+        "    print(i)\n"
+        "```"
+    )
 
 _CHOICE_RE = re.compile(
     r"^[ \t]*(?:([-*+])[ \t]+)?(\()?([A-Za-z])[ \t]*([\)\.\:\-–—])[ \t]+"
@@ -83,7 +188,8 @@ def _find_choice_runs(lines: list) -> list:
     i = 0
     while i < len(lines):
         m = _CHOICE_RE.match(lines[i])
-        if not m or m.group(3).upper() != "A":
+        if (not m or m.group(3).upper() != "A"
+                or not _has_visible_plain_text(m.group(5))):
             i += 1
             continue
         style = _choice_style(m)
@@ -93,7 +199,8 @@ def _find_choice_runs(lines: list) -> list:
             m2 = _CHOICE_RE.match(lines[j])
             if (not m2
                     or _choice_style(m2) != style
-                    or m2.group(3).upper() != _CHOICE_LETTERS[len(run)]):
+                    or m2.group(3).upper() != _CHOICE_LETTERS[len(run)]
+                    or not _has_visible_plain_text(m2.group(5))):
                 break
             run.append((j, m2.group(3).upper(), m2.group(5)))
             j += 1
@@ -243,7 +350,11 @@ def _explode_at(line: str, cands: list, end: int, marker):
         return None
     bounds = [c.start() for c in chain[1:]] + [marker.start()]
     texts = [line[c.end():b].strip() for c, b in zip(chain, bounds)]
-    if not all(texts):
+    while len(chain) > 2 and not _has_visible_plain_text(texts[-1]):
+        chain.pop()
+        bounds.pop()
+        texts.pop()
+    if not all(_has_visible_plain_text(t) for t in texts):
         return None
 
     rest = line[marker.start():]
@@ -817,7 +928,7 @@ def _format_mc_cards(mc_notes: list) -> str:
     for i, q in enumerate(mc_notes, 1):
         body += f"{i}. {q.get('question', '')}\n"
         for letter in "ABCDE":
-            if q.get(letter):
+            if _has_visible_html_choice(q.get(letter, "")):
                 body += f"   {letter}) {q[letter]}\n"
         ans = q.get("answer", "")
         expl = q.get("explanation", "")
@@ -838,7 +949,7 @@ def _format_mc_callouts(mc_notes: list) -> str:
     for i, q in enumerate(mc_notes, 1):
         body += f"> [!question] {i}. {q.get('question', '')}\n"
         for letter in "ABCDE":
-            if q.get(letter):
+            if _has_visible_html_choice(q.get(letter, "")):
                 body += f"> {letter}) {q[letter]}\n"
         ans = q.get("answer", "")
         expl = q.get("explanation", "")

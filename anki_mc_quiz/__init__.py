@@ -23,7 +23,9 @@ from .parsers import (
     parse_questions, parse_questions_report,
     parse_cloze, _escape_search, _render_content,
     _anki_tags_to_obsidian, _render_template, _yaml_quote,
-    _build_obsidian_note,
+    _build_obsidian_note, build_mc_prompt,
+    _has_visible_plain_text, _clamp_num_choices,
+    MIN_NOTE_CHOICES, MAX_NOTE_CHOICES, DEFAULT_NUM_CHOICES, _CHOICE_LETTERS,
 )
 
 
@@ -35,55 +37,6 @@ from .parsers import (
 
 # This is the name that will appear in Anki's note type list.
 NOTE_TYPE_NAME = "Multiple Choice Quiz"
-
-_PROMPT_MC = {
-    "pt": (
-        "Crie um Relatório Personalizado transformando todas as atividades avaliativas "
-        "das fontes em questões de múltipla escolha. Siga exatamente este formato para cada questão:\n"
-        "1. [Enunciado]\n"
-        "A) [Alternativa A]\n"
-        "B) [Alternativa B]\n"
-        "C) [Alternativa C]\n"
-        "D) [Alternativa D]\n"
-        "E) [Alternativa E]\n"
-        "Resposta: A\n"
-        "Explicação: [Uma frase]\n"
-        "Regras: numeração sequencial, letras maiúsculas, uma linha em branco entre questões, "
-        "sem títulos ou gabarito separado.\n\n"
-        "CÓDIGO (OBRIGATÓRIO): sempre que o enunciado, uma alternativa ou a explicação "
-        "contiver código, envolva-o num bloco delimitado por três crases (```), com o nome "
-        "da linguagem logo após as crases de abertura — ```python, ```java, ```cpp, etc. "
-        "Nunca escreva código solto, fora do bloco. Preserve a indentação e as quebras de "
-        "linha originais. Exemplo:\n"
-        "```python\n"
-        "for i in range(3):\n"
-        "    print(i)\n"
-        "```"
-    ),
-    "en": (
-        "Create a Custom Report transforming all the assessment activities from the sources "
-        "into multiple choice questions. Follow exactly this format for each question:\n"
-        "1. [Question text]\n"
-        "A) [Choice A]\n"
-        "B) [Choice B]\n"
-        "C) [Choice C]\n"
-        "D) [Choice D]\n"
-        "E) [Choice E]\n"
-        "Answer: A\n"
-        "Explanation: [One sentence]\n"
-        "Rules: sequential numbering, uppercase letters, one blank line between questions, "
-        "no separate titles or answer key.\n\n"
-        "CODE (REQUIRED): whenever the question, a choice, or the explanation contains code, "
-        "wrap it in a fenced block delimited by three backticks (```), with the language "
-        "name right after the opening backticks — ```python, ```java, ```cpp, etc. Never "
-        "write code loose, outside the block. Preserve the original indentation and line "
-        "breaks. Example:\n"
-        "```python\n"
-        "for i in range(3):\n"
-        "    print(i)\n"
-        "```"
-    ),
-}
 
 _PROMPT_CLOZE = {
     "pt": (
@@ -137,8 +90,8 @@ _PROMPT_CLOZE = {
 }
 
 
-def _prompt_mc() -> str:
-    return _PROMPT_MC.get(get_lang(), _PROMPT_MC["pt"])
+def _prompt_mc(num_choices: int = DEFAULT_NUM_CHOICES) -> str:
+    return build_mc_prompt(num_choices=num_choices, lang=get_lang())
 
 
 def _prompt_cloze() -> str:
@@ -225,15 +178,28 @@ FRONT_TEMPLATE = """
     // Tracks whether the user has already answered (prevents double-clicking).
     let answered = false;
 
-    // ── Step 1: Collect choices from the hidden spans ────────────────────
-    // querySelectorAll returns all <span> elements inside #raw-choices.
-    const rawSpans = document.querySelectorAll("#raw-choices span");
+    // Helper: ignore choices that are empty or contain only whitespace/empty HTML
+    // (e.g. &nbsp;, <br>, <div><br></div> left by Anki's editor), while keeping
+    // media-only choices (images, SVG, audio, MathJax).
+    const hasContent = span => {
+      const visibleText = (span.textContent || "")
+        .replace(/[\\s\\u00A0\\u200B-\\u200D\\uFEFF]+/g, "");
+      if (visibleText.length > 0) return true;
+      return Boolean(
+        span.querySelector("img, svg, audio, video, canvas, iframe, object, math, mjx-container")
+      );
+    };
 
-    // Convert the NodeList into a plain JS array of objects: { letter, text }
-    const choices = Array.from(rawSpans).map(span => ({
-      letter: span.dataset.letter,        // "A", "B", "C", etc.
-      text:   span.innerHTML.trim()       // The actual choice text (may contain HTML)
-    }));
+    // ── Step 1: Collect filled choices from direct child spans ───────────
+    const rawSpans = document.querySelectorAll("#raw-choices > span[data-letter]");
+
+    // Convert to a plain JS array of { letter, text }, dropping empty entries
+    const choices = Array.from(rawSpans)
+      .filter(hasContent)
+      .map(span => ({
+        letter: span.dataset.letter,        // "A", "B", "C", etc.
+        text:   span.innerHTML.trim()       // The actual choice text (may contain HTML)
+      }));
 
     // ── Step 2: Shuffle using Fisher-Yates algorithm ─────────────────────
     // Standard unbiased shuffle — every permutation is equally likely.
@@ -248,6 +214,7 @@ FRONT_TEMPLATE = """
     // The original letter (data-letter) is kept hidden for answer checking.
     const visualLabels = ["A", "B", "C", "D", "E"];
     const container = document.getElementById("choices");
+    container.innerHTML = "";
 
     choices.forEach((choice, index) => {
       const btn = document.createElement("button");
@@ -360,15 +327,27 @@ BACK_TEMPLATE = """
     const correctAnswer = "{{Answer}}".trim().toUpperCase();
     const visualLabels  = ["A", "B", "C", "D", "E"];
 
-    // Collect choices in original order (no shuffle on the back)
-    const rawSpans = document.querySelectorAll("#raw-choices-back span");
-    const choices  = Array.from(rawSpans).map(span => ({
-      letter: span.dataset.letter,
-      text:   span.innerHTML.trim()
-    }));
+    const hasContent = span => {
+      const visibleText = (span.textContent || "")
+        .replace(/[\\s\\u00A0\\u200B-\\u200D\\uFEFF]+/g, "");
+      if (visibleText.length > 0) return true;
+      return Boolean(
+        span.querySelector("img, svg, audio, video, canvas, iframe, object, math, mjx-container")
+      );
+    };
+
+    // Collect filled choices in original order (no shuffle on the back)
+    const rawSpans = document.querySelectorAll("#raw-choices-back > span[data-letter]");
+    const choices  = Array.from(rawSpans)
+      .filter(hasContent)
+      .map(span => ({
+        letter: span.dataset.letter,
+        text:   span.innerHTML.trim()
+      }));
 
     // Render choices as non-interactive divs, highlighting the correct one
     const container = document.getElementById("choices-back");
+    container.innerHTML = "";
 
     choices.forEach((choice, index) => {
       const div = document.createElement("div");
@@ -640,7 +619,7 @@ code.hljs{padding:3px 5px}
 # stored in the note type, and re-syncs the templates if they differ.
 # This ensures users who already have the addon always get the latest templates
 # after updating, without losing any of their cards.
-TEMPLATE_VERSION = "1.3.0"
+TEMPLATE_VERSION = "1.4.0"
 
 
 def _localized_template(template: str) -> str:
@@ -868,26 +847,46 @@ class ImporterDialog(QDialog):
         self.setMinimumHeight(620)
         self._build_ui()
         self.tags_input.set_tags(self._load_tags())
+        self._set_num_choices(self._load_num_choices())
 
-    # ── Tag persistence ───────────────────────────────────────────────────
+    # ── Importer preferences persistence ──────────────────────────────────
 
     def _meta_path(self) -> str:
         import os
         return os.path.join(os.path.dirname(os.path.abspath(__file__)), "meta.json")
 
-    def _load_tags(self) -> list:
+    def _load_meta_config(self) -> dict:
         import json
         import os
         path = self._meta_path()
         if os.path.isfile(path):
             try:
-                data = json.loads(open(path, encoding="utf-8-sig").read())
-                return data.get("config", {}).get("importer_tags", [])
+                return json.loads(open(path, encoding="utf-8-sig").read()).get("config", {})
             except Exception:
                 pass
-        return []
+        return {}
 
-    def _save_tags(self) -> None:
+    def _load_tags(self) -> list:
+        return self._load_meta_config().get("importer_tags", [])
+
+    def _load_num_choices(self) -> int:
+        return _clamp_num_choices(
+            self._load_meta_config().get("mc_num_choices", DEFAULT_NUM_CHOICES)
+        )
+
+    def _get_num_choices(self) -> int:
+        data = self.mc_choices_combo.currentData()
+        return _clamp_num_choices(data if data is not None else DEFAULT_NUM_CHOICES)
+
+    def _set_num_choices(self, n: int) -> None:
+        target = _clamp_num_choices(n)
+        idx = self.mc_choices_combo.findData(target)
+        if idx >= 0:
+            self.mc_choices_combo.blockSignals(True)
+            self.mc_choices_combo.setCurrentIndex(idx)
+            self.mc_choices_combo.blockSignals(False)
+
+    def _save_importer_prefs(self) -> None:
         import json
         import os
         path = self._meta_path()
@@ -895,15 +894,16 @@ class ImporterDialog(QDialog):
             data: dict = {}
             if os.path.isfile(path):
                 data = json.loads(open(path, encoding="utf-8").read())
-            data.setdefault("config", {})[
-                "importer_tags"] = self.tags_input.get_tags()
+            cfg = data.setdefault("config", {})
+            cfg["importer_tags"] = self.tags_input.get_tags()
+            cfg["mc_num_choices"] = self._get_num_choices()
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=4)
         except Exception:
             pass
 
     def closeEvent(self, event) -> None:
-        self._save_tags()
+        self._save_importer_prefs()
         super().closeEvent(event)
 
     def _build_ui(self):
@@ -925,11 +925,21 @@ class ImporterDialog(QDialog):
 
         # ── Prompt copy buttons ───────────────────────────────────────────
         prompt_row = QHBoxLayout()
+        choices_label = QLabel(_t("lbl_num_choices"))
+        self.mc_choices_combo = QComboBox()
+        for n in range(MIN_NOTE_CHOICES, MAX_NOTE_CHOICES + 1):
+            self.mc_choices_combo.addItem(str(n), userData=n)
+        self.mc_choices_combo.setToolTip(_t("tooltip_num_choices"))
+        self.mc_choices_combo.setFixedWidth(56)
+        self.mc_choices_combo.currentIndexChanged.connect(
+            lambda _: self._save_importer_prefs()
+        )
         btn_copy_mc = QPushButton(_t("btn_prompt_mc"))
         btn_copy_mc.setToolTip(_t("tooltip_prompt_mc"))
         btn_copy_mc.clicked.connect(
             lambda: self._copy_to_clipboard(
-                _prompt_mc(), btn_copy_mc, "btn_prompt_mc", "btn_prompt_mc_copied")
+                _prompt_mc(self._get_num_choices()),
+                btn_copy_mc, "btn_prompt_mc", "btn_prompt_mc_copied")
         )
         btn_copy_cloze = QPushButton(_t("btn_prompt_cloze"))
         btn_copy_cloze.setToolTip(_t("tooltip_prompt_cloze"))
@@ -937,8 +947,10 @@ class ImporterDialog(QDialog):
             lambda: self._copy_to_clipboard(
                 _prompt_cloze(), btn_copy_cloze, "btn_prompt_cloze", "btn_prompt_cloze_copied")
         )
-        prompt_row.addWidget(btn_copy_mc)
-        prompt_row.addWidget(btn_copy_cloze)
+        prompt_row.addWidget(choices_label)
+        prompt_row.addWidget(self.mc_choices_combo)
+        prompt_row.addWidget(btn_copy_mc, stretch=1)
+        prompt_row.addWidget(btn_copy_cloze, stretch=1)
         layout.addLayout(prompt_row)
 
         # ── Tabs ──────────────────────────────────────────────────────────
@@ -1038,8 +1050,16 @@ class ImporterDialog(QDialog):
         questions, rejected = parse_questions_report(raw)
         self._set_preview_count(self.mc_preview_label, len(questions))
 
-        lines = [f"{i}. {q.get('question', '')}  →  {q.get('answer', '?')}"
-                 for i, q in enumerate(questions, 1)]
+        lines = []
+        for i, q in enumerate(questions, 1):
+            n_choices = sum(
+                1 for ch in _CHOICE_LETTERS
+                if _has_visible_plain_text(q.get(ch, ""))
+            )
+            lines.append(
+                f"{i}. {q.get('question', '')}  "
+                f"({_t('preview_choices_count', n=n_choices)})  →  {q.get('answer', '?')}"
+            )
 
         # Dizer QUAL bloco falhou e porquê evita a preview vazia que não
         # explica nada — é o passo em que o estudante percebe o que corrigir.
@@ -1091,7 +1111,7 @@ class ImporterDialog(QDialog):
 
     def _switch_lang(self, lang: str) -> None:
         _set_lang(lang)
-        self._save_tags()
+        self._save_importer_prefs()
         _resync_note_type()
         self.close()
         _open_importer()
@@ -1156,11 +1176,13 @@ class ImporterDialog(QDialog):
                     continue
                 note = mw.col.new_note(model)
                 note["Question"] = question
-                note["A"] = _render_content(q.get("A", ""))
-                note["B"] = _render_content(q.get("B", ""))
-                note["C"] = _render_content(q.get("C", ""))
-                note["D"] = _render_content(q.get("D", ""))
-                note["E"] = _render_content(q.get("E", ""))
+                for letter in "ABCDE":
+                    raw_choice = q.get(letter, "")
+                    note[letter] = (
+                        _render_content(raw_choice)
+                        if _has_visible_plain_text(raw_choice)
+                        else ""
+                    )
                 note["Answer"] = q.get("answer", "")
                 note["Explanation"] = _render_content(q.get("explanation", ""))
                 note.note_type()["did"] = deck_id

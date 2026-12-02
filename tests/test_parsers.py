@@ -611,6 +611,124 @@ class TemplatesDoCard(unittest.TestCase):
         corpo = self.css[self.css.index("/* ── Base card layout"):]
         self.assertEqual(re.findall(r"#[0-9a-fA-F]{3,6}", corpo), [])
 
+    def test_templates_filtram_alternativas_vazias_e_filhos_diretos(self):
+        self.assertIn("#raw-choices > span[data-letter]", self.src)
+        self.assertIn("#raw-choices-back > span[data-letter]", self.src)
+        self.assertEqual(self.src.count(".filter(hasContent)"), 2)
+
+
+class AlternativasAjustaveis(unittest.TestCase):
+    """Prompt dinâmico (2–5 alternativas) e descarte de alternativas vazias."""
+
+    def test_prompt_mc_pt_respeita_quantidade_de_alternativas(self):
+        p3 = parsers.build_mc_prompt(3, lang="pt")
+        self.assertIn("exatamente 3 alternativas", p3)
+        self.assertIn("A) [Alternativa A]", p3)
+        self.assertIn("B) [Alternativa B]", p3)
+        self.assertIn("C) [Alternativa C]", p3)
+        self.assertNotIn("D) [Alternativa D]", p3)
+        self.assertNotIn("E) [Alternativa E]", p3)
+
+        p2 = parsers.build_mc_prompt(2, lang="pt")
+        self.assertIn("exatamente 2 alternativas", p2)
+        self.assertIn("B) [Alternativa B]", p2)
+        self.assertNotIn("C) [Alternativa C]", p2)
+
+        p5 = parsers.build_mc_prompt(5, lang="pt")
+        self.assertIn("E) [Alternativa E]", p5)
+
+    def test_prompt_mc_en_respeita_quantidade_de_alternativas(self):
+        p4 = parsers.build_mc_prompt(4, lang="en")
+        self.assertIn("exactly 4 choices", p4)
+        self.assertIn("D) [Choice D]", p4)
+        self.assertNotIn("E) [Choice E]", p4)
+
+    def test_prompt_mc_limita_valores_fora_da_faixa(self):
+        self.assertEqual(
+            parsers.build_mc_prompt(1, lang="pt"),
+            parsers.build_mc_prompt(2, lang="pt"),
+        )
+        self.assertEqual(
+            parsers.build_mc_prompt(9, lang="pt"),
+            parsers.build_mc_prompt(5, lang="pt"),
+        )
+        self.assertEqual(
+            parsers.build_mc_prompt("invalido", lang="pt"),
+            parsers.build_mc_prompt(5, lang="pt"),
+        )
+
+    def test_tres_alternativas_com_d_e_vazias_em_multilinha(self):
+        texto = (
+            "1. Teste2\n"
+            "A) A\n"
+            "B) B\n"
+            "C) C\n"
+            "D) \n"
+            "E) \u200b\n"
+            "Resposta: C\n"
+        )
+        qs = parsers.parse_questions(texto)
+        self.assertEqual(len(qs), 1)
+        self.assertEqual(qs[0]["question"], "Teste2")
+        self.assertEqual(qs[0]["A"], "A")
+        self.assertEqual(qs[0]["B"], "B")
+        self.assertEqual(qs[0]["C"], "C")
+        self.assertNotIn("D", qs[0])
+        self.assertNotIn("E", qs[0])
+        self.assertEqual(qs[0]["answer"], "C")
+
+    def test_tres_alternativas_com_d_e_vazias_em_linha_unica(self):
+        texto = "1. Teste2 A) A B) B C) C D)  E)  Resposta: C"
+        qs = parsers.parse_questions(texto)
+        self.assertEqual(len(qs), 1)
+        self.assertEqual(qs[0]["A"], "A")
+        self.assertEqual(qs[0]["B"], "B")
+        self.assertEqual(qs[0]["C"], "C")
+        self.assertNotIn("D", qs[0])
+        self.assertNotIn("E", qs[0])
+        self.assertEqual(qs[0]["answer"], "C")
+
+    def test_alternativa_com_tag_html_literal_nao_e_descartada(self):
+        texto = (
+            "1. Qual tag HTML quebra linha?\n"
+            "A) <br>\n"
+            "B) <hr>\n"
+            "C) <div>\n"
+            "Resposta: A\n"
+        )
+        qs = parsers.parse_questions(texto)
+        self.assertEqual(len(qs), 1)
+        self.assertEqual(qs[0]["A"], "<br>")
+        self.assertEqual(qs[0]["C"], "<div>")
+        self.assertTrue(
+            parsers._has_visible_html_choice(parsers._render_content("<br>"))
+        )
+
+    def test_exportacao_obsidian_ignora_alternativas_vazias_ou_html_vazio(self):
+        nota = {
+            "question": "Teste2",
+            "A": "A",
+            "B": "B",
+            "C": "C",
+            "D": "&nbsp;",
+            "E": "<div><br></div>",
+            "answer": "C",
+            "explanation": "",
+        }
+        md = parsers._format_mc_cards([nota])
+        callouts = parsers._format_mc_callouts([nota])
+        for out in (md, callouts):
+            self.assertIn("A) A", out)
+            self.assertIn("C) C", out)
+            self.assertNotIn("D)", out)
+            self.assertNotIn("E)", out)
+
+    def test_html_choice_preserva_imagem_sem_texto(self):
+        self.assertTrue(parsers._has_visible_html_choice('<img src="a.png">'))
+        self.assertFalse(parsers._has_visible_html_choice("&nbsp;"))
+        self.assertFalse(parsers._has_visible_html_choice("<div><br></div>"))
+        self.assertFalse(parsers._has_visible_html_choice("   \u200b  "))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

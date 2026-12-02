@@ -10,6 +10,7 @@
     "min_point_version": 55,
     "mod": 0,
     "config": {
+        "mc_num_choices": 5,
         "obsidian_vault_path": "",
         "obsidian_last_folder": "",
         "obs_active_template": "Default",

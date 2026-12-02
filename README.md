@@ -61,10 +61,10 @@ Explicação: [Uma frase]
 
 **Ferramentas > Import from NotebookLM**
 
-1. Clique em **Prompt MC 📋** ou **Prompt Cloze 📋** para copiar o prompt
+1. Selecione a quantidade de **Alternativas** (2 a 5) e clique em **Prompt MC 📋** ou **Prompt Cloze 📋** para copiar o prompt
 2. Cole o prompt no NotebookLM e gere o relatório
 3. Copie o texto gerado e cole na aba correspondente do dialog
-4. A preview é atualizada automaticamente — mostra o enunciado completo de cada questão com a alternativa correta
+4. A preview é atualizada automaticamente — mostra o enunciado completo de cada questão, quantas alternativas foram detectadas e a alternativa correta
 5. Selecione o baralho de destino
 6. Adicione etiquetas na barra de etiquetas (pressione `Enter` para confirmar cada tag; as etiquetas ficam salvas entre sessões)
 7. Clique em **Importar →** — uma caixa de confirmação mostra quantos cards serão adicionados e quais tags serão aplicadas
@@ -211,10 +211,10 @@ Explicação: [One sentence]
 
 **Tools > Import from NotebookLM**
 
-1. Click **MC Prompt 📋** or **Cloze Prompt 📋** to copy the prompt
+1. Choose the number of **Choices** (2 to 5) and click **MC Prompt 📋** or **Cloze Prompt 📋** to copy the prompt
 2. Paste the prompt into NotebookLM and generate the report
 3. Copy the generated text and paste it into the corresponding tab
-4. The preview updates automatically — shows the full question text and correct answer for each card
+4. The preview updates automatically — shows the full question text, detected choice count, and correct answer for each card
 5. Select the destination deck
 6. Add tags in the tag bar (press `Enter` to confirm each tag; tags are saved between sessions)
 7. Click **Import →** — a confirmation box shows how many cards will be added and which tags will be applied
